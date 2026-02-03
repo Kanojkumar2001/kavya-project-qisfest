@@ -16,6 +16,7 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import CycleTracker from './womens-wellness/CycleTracker';
 
 const features = [
   {
@@ -77,8 +78,43 @@ const features = [
 const WomensWellness = () => {
   const navigate = useNavigate();
   const [activeFeature, setActiveFeature] = useState<string | null>(null);
+  const [showTracker, setShowTracker] = useState(false);
 
   const selectedFeature = features.find(f => f.id === activeFeature);
+
+  if (showTracker) {
+    return (
+      <motion.div
+        initial={{ opacity: 0, scale: 0.98 }}
+        animate={{ opacity: 1, scale: 1 }}
+        className="w-full space-y-8"
+      >
+        <button
+          onClick={() => setShowTracker(false)}
+          className="flex items-center gap-2 text-muted-foreground hover:text-foreground transition-colors group"
+        >
+          <ArrowLeft className="w-5 h-5 group-hover:-translate-x-1 transition-transform" />
+          <span>Back to Wellness Suite</span>
+        </button>
+
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="font-display text-3xl">Accurate Cycle Tracking</h2>
+            <p className="text-muted-foreground">Monitor your lunar rhythm with Ayurvedic precision</p>
+          </div>
+          <motion.div
+            animate={{ rotate: 360 }}
+            transition={{ duration: 20, repeat: Infinity, ease: "linear" }}
+            className="text-3xl"
+          >
+            🌙
+          </motion.div>
+        </div>
+
+        <CycleTracker />
+      </motion.div>
+    );
+  }
 
   if (activeFeature && selectedFeature) {
     return (
@@ -203,10 +239,10 @@ const WomensWellness = () => {
               <h4 className="font-bold text-primary mb-2">Track Your Progress</h4>
               <p className="text-xs text-muted-foreground mb-4">Start your daily logging to see how these protocols affect your wellness.</p>
               <button
-                onClick={() => navigate('/wellness')}
+                onClick={() => setShowTracker(true)}
                 className="w-full py-3 rounded-xl bg-primary text-white text-sm font-bold shadow-lg"
               >
-                Go to Tracker
+                Open Cycle Tracker
               </button>
             </div>
           </div>

@@ -140,10 +140,40 @@ const DiagnosisResults = ({ conditions, onClose, type = 'skin', scanId }: Diagno
       {/* Results for each condition */}
       <div className="space-y-6">
         {conditions.length === 0 ? (
-          <div className="glass-card p-12 rounded-3xl text-center">
-            <CheckCircle className="w-16 h-16 text-herbal mx-auto mb-4" />
-            <h3 className="text-xl font-medium">No abnormalities detected</h3>
-            <p className="text-muted-foreground mt-2">Your {type} appears healthy based on our visual analysis.</p>
+          <div className="glass-card p-12 rounded-3xl text-center bg-gradient-to-br from-herbal/10 to-sacred-gold/10 border-herbal/20">
+            <motion.div
+              initial={{ scale: 0.5, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              className="w-24 h-24 bg-white rounded-full flex items-center justify-center mx-auto mb-6 shadow-xl"
+            >
+              <CheckCircle className="w-12 h-12 text-herbal" />
+            </motion.div>
+            <h3 className="text-2xl font-display text-foreground">Sama Dosha (Balanced)</h3>
+            <p className="text-muted-foreground mt-2 max-w-sm mx-auto">Your {type} analysis shows optimal health with no acute abnormalities detected. Keep maintaining your natural lifestyle!</p>
+          </div>
+        ) : conditions[0].condition === "Incorrect Image Category" ? (
+          <div className="glass-card p-10 rounded-[2.5rem] border-2 border-amber-500/30 bg-amber-500/5 text-center">
+            <div className="w-20 h-20 bg-amber-500/20 rounded-full flex items-center justify-center mx-auto mb-6">
+              <AlertTriangle className="w-10 h-10 text-amber-600" />
+            </div>
+            <h3 className="text-2xl font-display text-amber-700 dark:text-amber-400 mb-4">Wrong Image Type?</h3>
+            <p className="text-muted-foreground mb-8 max-w-md mx-auto leading-relaxed">
+              It looks like you might have scanned a <strong>medicine package</strong> or a non-relevant object. {conditions[0].causes[0]}
+            </p>
+            <div className="flex flex-col sm:flex-row gap-4 justify-center">
+              <button
+                onClick={() => window.location.href = '/converter'}
+                className="px-8 py-3 bg-amber-600 text-white rounded-2xl font-bold shadow-lg shadow-amber-600/20 hover:scale-105 transition-transform"
+              >
+                Go to Medicine Scanner
+              </button>
+              <button
+                onClick={onClose}
+                className="px-8 py-3 bg-secondary text-foreground rounded-2xl font-bold"
+              >
+                Try Scanning Again
+              </button>
+            </div>
           </div>
         ) : (
           conditions.map((condition, idx) => (

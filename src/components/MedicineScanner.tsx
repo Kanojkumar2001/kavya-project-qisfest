@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Camera, Upload, AlertTriangle, CheckCircle, Leaf, X, Loader2, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { scanMedicine, submitMedicineFeedback, type MedicineScanResponse } from '@/services/backendApi';
@@ -111,6 +112,7 @@ const TrainingFeedback = ({ scanId, predictedName }: { scanId?: string; predicte
 };
 
 const MedicineScanner = () => {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'camera' | 'upload'>('camera');
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [isScanning, setIsScanning] = useState(false);
@@ -507,10 +509,32 @@ const MedicineScanner = () => {
                 className="space-y-6"
               >
                 {scanResult.response.error && (
-                  <div className="p-4 bg-destructive/10 border border-destructive/20 rounded-2xl flex items-center gap-3 text-destructive">
-                    <AlertTriangle className="shrink-0" size={20} />
-                    <p className="text-sm font-medium">{scanResult.response.error}</p>
-                  </div>
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.95 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    className={`p-6 rounded-3xl border-2 flex flex-col gap-4 ${scanResult.response.medicine_name === "Incorrect Image Category"
+                      ? "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400"
+                      : "bg-destructive/10 border-destructive/20 text-destructive"
+                      }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <AlertTriangle className="shrink-0" size={24} />
+                      <h4 className="font-display text-lg font-bold">
+                        {scanResult.response.medicine_name === "Incorrect Image Category" ? "Scanning Hint" : "Analysis Warning"}
+                      </h4>
+                    </div>
+                    <p className="text-sm font-medium leading-relaxed">{scanResult.response.error}</p>
+                    {scanResult.response.medicine_name === "Incorrect Image Category" && (
+                      <div className="flex gap-2 mt-2">
+                        <button
+                          onClick={() => navigate('/diagnosis')}
+                          className="px-4 py-2 bg-amber-500 text-white rounded-xl text-xs font-bold"
+                        >
+                          Switch to Visual Diagnosis
+                        </button>
+                      </div>
+                    )}
+                  </motion.div>
                 )}
 
                 {/* Main Result Card */}

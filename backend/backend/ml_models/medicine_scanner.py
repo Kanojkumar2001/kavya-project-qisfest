@@ -37,6 +37,9 @@ if _tesseract_cmd:
         pass
 
 # Try to import ML libraries
+torch = None
+transforms = None
+models = None
 ML_AVAILABLE = False
 try:
     import torch
@@ -45,11 +48,10 @@ try:
     # Test if torch actually works (DLL loading issue on Windows)
     _ = torch.device('cpu')
     ML_AVAILABLE = True
-except (ImportError, OSError, RuntimeError) as e:
+except Exception as e:
     ML_AVAILABLE = False
     print(f"Warning: PyTorch not available ({type(e).__name__}). Using OCR-only mode.")
     print(f"Error details: {str(e)}")
-    print("To fix: Install Visual C++ Redistributables or reinstall PyTorch")
 
 
 class MedicineScannerModel:
@@ -347,31 +349,32 @@ class MedicineScannerModel:
             
             # Load model
             checkpoint = torch.load(model_path, map_location=self.device, weights_only=False)
+            state_dict = checkpoint.get('model_state_dict', checkpoint)
             
             # Create model architecture
             num_classes = len(self.label_mapping) if self.label_mapping else checkpoint.get('num_classes', 10)
             self.model = models.resnet18(weights=None)
             num_features = self.model.fc.in_features
             
-            # MATCH THE ARCHITECTURE FROM train_all.py
-            self.model.fc = torch.nn.Sequential(
-                torch.nn.Dropout(0.3),
-                torch.nn.Linear(num_features, 256),
-                torch.nn.ReLU(),
-                torch.nn.Linear(256, num_classes)
-            )
+            # Determine architecture from checkpoint keys
+            is_sequential = any(k.startswith('fc.1.') or k.startswith('fc.3.') for k in state_dict.keys())
+            
+            if is_sequential:
+                self.model.fc = torch.nn.Sequential(
+                    torch.nn.Dropout(0.3),
+                    torch.nn.Linear(num_features, 256),
+                    torch.nn.ReLU(),
+                    torch.nn.Linear(256, num_classes)
+                )
+            else:
+                self.model.fc = torch.nn.Linear(num_features, num_classes)
             
             # Load weights
-            if 'model_state_dict' in checkpoint:
-                self.model.load_state_dict(checkpoint['model_state_dict'])
-            else:
-                self.model.load_state_dict(checkpoint)
-            
-            self.model.to(self.device)
-            self.model.eval()
+            self.model.load_state_dict(state_dict)
+            self.model.to(self.device).eval()
             self.model_loaded = True
             
-            print(f"✓ Loaded medicine classification model with {num_classes} classes")
+            print(f"✓ Loaded medicine model with {num_classes} classes (Sequential: {is_sequential})")
         except Exception as e:
             print(f"Error loading model: {e}. Using OCR-only mode.")
             self.model_loaded = False
@@ -392,6 +395,7 @@ class MedicineScannerModel:
             
             # Phase 1: OCR Extraction & Matching (Very reliable if text is clear)
             extracted_text = ""
+            extracted_dose = "Standard"
             ocr_match = {
                 'name': 'Unknown Medicine',
                 'confidence': 0.0
@@ -400,6 +404,26 @@ class MedicineScannerModel:
             if self.ocr_available:
                 extracted_text = self._extract_text(image)
                 if extracted_text:
+                    # VALIDATION: If we find almost no text or text that doesn't look like medicine
+                    # but ML is very confident it's something else, we might have a wrong category.
+                    # Or if searching for common "medicine-like" words fails.
+                    medicine_keywords = ['mg', 'tablet', 'capsule', 'ml', 'dosage', 'exp', 'mfg', 'composition']
+                    has_keywords = any(kw in extracted_text.lower() for kw in medicine_keywords)
+                    
+                    if not has_keywords and len(extracted_text.split()) < 3:
+                         # Potentially not a medicine
+                         pass # We'll let the arbitration handle it
+                    
+                    # Try to extract dose (e.g., 500mg, 10mg, 650)
+                    dose_match = re.search(r'(\d+)\s*(mg|g|ml|mcg)', extracted_text, re.IGNORE_CASE)
+                    if dose_match:
+                        extracted_dose = f"{dose_match.group(1)}{dose_match.group(2).lower()}"
+                    else:
+                        # Check for standalone numbers that might be dose like 650 (Dolo 650)
+                        num_matches = re.findall(r'\b(500|650|100|250|10|20|40|80)\b', extracted_text)
+                        if num_matches:
+                            extracted_dose = f"{num_matches[0]}mg" # Assume mg for standalone numbers
+
                     ocr_match = self._match_medicine(extracted_text)
             else:
                 ocr_error = "Tesseract OCR not configured."
@@ -410,42 +434,71 @@ class MedicineScannerModel:
                 ml_result = await self._ml_predict(image)
             
             # Phase 3: Arbitration Logic
-            # Rule 1: If OCR found a high-confidence match (Tier 1/2), trust it first.
+            # Tier 1: OCR is the Gold Standard for medicine (High precision)
             if ocr_match.get('confidence', 0) > 0.8:
                 medicine_name = ocr_match['name']
                 confidence = ocr_match['confidence']
                 method = "ocr"
-            # Rule 2: If ML result is strong, use it (or use it to confirm OCR)
-            elif ml_result and ml_result['confidence'] > 0.6:
-                # If OCR had a decent match of the SAME medicine, boost confidence
-                if ocr_match['name'].lower() == ml_result['name'].lower():
-                    medicine_name = ml_result['name']
-                    confidence = max(ml_result['confidence'], ocr_match['confidence']) + 0.1
-                    confidence = min(0.99, confidence)
-                    method = "ml+ocr"
-                else:
-                    # Otherwise prefer ML if OCR was weak
+            # Tier 2: OCR and ML Agree (Extremely high confidence)
+            elif ml_result and ml_result['confidence'] > 0.4 and ocr_match['name'].lower() == ml_result['name'].lower():
+                medicine_name = ml_result['name']
+                confidence = min(0.99, max(ml_result['confidence'], ocr_match.get('confidence', 0)) + 0.15)
+                method = "ml+ocr_agreement"
+            # Tier 3: ML Prediction only (Be skeptical if OCR failed)
+            elif ml_result and ml_result['confidence'] > 0.65:
+                # If we have OCR text but it didn't match anything, ML is risky
+                if extracted_text and len(extracted_text) > 20:
                     medicine_name = ml_result['name']
                     confidence = ml_result['confidence']
-                    method = "ml"
-            # Rule 3: Use whatever has higher confidence if both are weak
-            elif ocr_match.get('confidence', 0) > confidence:
+                    method = "ml_fallback"
+                else:
+                    # If we have NO text, ML must be very high confidence to be trusted as medicine
+                    medicine_name = ml_result['name']
+                    # Penalty for no text on a "medicine" package
+                    confidence = ml_result['confidence'] * (0.88 if not extracted_text else 0.95)
+                    method = "ml_visual_only"
+            # Tier 4: Weak OCR Match
+            elif ocr_match.get('confidence', 0) > 0.4:
                 medicine_name = ocr_match['name']
                 confidence = ocr_match['confidence']
-                method = "ocr_fallback"
+                method = "ocr_partial"
             
             # Get medicine details from database
             medicine_details = self._get_medicine_details(medicine_name)
             
-            # If still unknown but we have text, keep the "Unknown Medicine" name but show text
+            # If still unknown but we have text
             if medicine_name == "Unknown Medicine" and not extracted_text:
                  ocr_error = self.last_ocr_error or ocr_error or "Could not find specific medicine in database."
 
-            print(f"Final Selection: {medicine_name} ({method}) confidence: {confidence:.2f}")
+            # CROSS-CATEGORY VALIDATION: Check if it's likely NOT a medicine
+            # Medicine packages ALWAYS have text. If OCR finds almost nothing, be extremely skeptical.
+            text_len = len(extracted_text.strip())
+            has_med_keywords = any(kw in extracted_text.lower() for kw in ['mg', 'tab', 'cap', 'lozenge', 'dose', 'ml', 'tablet', 'use', 'keep'])
+            
+            is_suspicious = False
+            # Case 1: Low confidence and no keywords
+            if confidence < 0.5 and not has_med_keywords:
+                is_suspicious = True
+            # Case 2: ML is "confident" but OCR found literally almost nothing (highly unlikely for a med box)
+            elif "ml" in method and text_len < 15 and confidence < 0.92:
+                is_suspicious = True
+            # Case 3: OCR found text but it's very short and irrelevant
+            elif text_len < 20 and not has_med_keywords and confidence < 0.8:
+                is_suspicious = True
+
+            if is_suspicious:
+                medicine_name = "Incorrect Image Category"
+                ocr_error = "Caution: This image does not appear to be a medicine package. It looks like a person, skin, or natural object. Please make sure to scan a medicine box, strip, or bottle label."
+                method = "category_validation"
+                # Reset confidence if we've flagged it
+                confidence = max(0.1, confidence * 0.5) 
+
+            print(f"Final Selection: {medicine_name} ({method}) confidence: {confidence:.2f}, dose: {extracted_dose}")
 
             return {
                 "medicine_name": medicine_name,
                 "confidence": confidence,
+                "dosage": extracted_dose,
                 "category": medicine_details.get('category', 'Unknown'),
                 "uses": medicine_details.get('uses', 'Unknown'),
                 "extracted_text": extracted_text,

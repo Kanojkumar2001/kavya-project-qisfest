@@ -180,13 +180,21 @@ async def scan_medicine(file: UploadFile = File(...)):
         print(f"Medicine identification result: {result.get('medicine_name')}, confidence: {result.get('confidence')}")
         
         # Get ayurvedic remedies
-        if result.get('medicine_name') and result.get('medicine_name') != 'Unknown':
+        if result.get('medicine_name') and result.get('medicine_name') not in ['Unknown', 'Incorrect Image Category']:
             remedies = remedy_service.get_medicine_remedies(
                 result['medicine_name'],
-                result.get('category', 'general')
+                result.get('category', 'general'),
+                extracted_dose=result.get('dosage', 'Standard')
             )
             result['ayurvedic_remedies'] = remedies
-            print(f"Found {len(remedies)} ayurvedic remedies")
+            
+            # Additional Ayurvedic Context
+            result['ayurvedic_context'] = {
+                "dosha_focus": "Pitta/Kapha Balancing" if "Anti" in result.get('category', '') else "Tridoshic",
+                "wellness_pillar": "Aushadha (Natural Medicine)",
+                "note": "English medicines provide symptomatic relief, while these Ayurvedic alternatives focus on root-cause balance."
+            }
+            print(f"Found {len(remedies)} ayurvedic remedies with dosage analysis")
         
         # Save image for potential training (with a unique ID)
         import uuid

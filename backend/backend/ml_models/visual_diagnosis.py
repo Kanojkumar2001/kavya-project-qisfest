@@ -10,6 +10,10 @@ from typing import Dict, List, Optional
 import json
 
 # Try to import ML libraries
+torch = None
+nn = None
+transforms = None
+models = None
 ML_AVAILABLE = False
 try:
     import torch
@@ -19,9 +23,10 @@ try:
     # Test if torch actually works (DLL loading issue on Windows)
     _ = torch.device('cpu')
     ML_AVAILABLE = True
-except (ImportError, OSError, RuntimeError) as e:
+except Exception as e:
     ML_AVAILABLE = False
     print(f"Warning: PyTorch not available ({type(e).__name__}). Using rule-based analysis.")
+    print(f"Error details: {str(e)}")
 
 class VisualDiagnosisModel:
     """Visual diagnosis model for skin, eyes, tongue, and nails"""
@@ -64,32 +69,25 @@ class VisualDiagnosisModel:
                     model = models.resnet18(weights=None)
                     num_features = model.fc.in_features
                     
-                    # Try the complex architecture first (train_all.py)
-                    model.fc = nn.Sequential(
-                        nn.Dropout(0.3),
-                        nn.Linear(num_features, 256),
-                        nn.ReLU(),
-                        nn.Linear(256, num_classes)
-                    )
+                    # Determine architecture from checkpoint keys
+                    state_dict = checkpoint.get('model_state_dict', checkpoint)
+                    is_sequential = any(k.startswith('fc.1.') or k.startswith('fc.3.') for k in state_dict.keys())
                     
-                    try:
-                        if 'model_state_dict' in checkpoint:
-                            model.load_state_dict(checkpoint['model_state_dict'])
-                        else:
-                            model.load_state_dict(checkpoint)
-                    except Exception:
-                        # Fallback to simple architecture (train_skin_model.py)
-                        print(f"Switching to simple architecture for {key}")
+                    if is_sequential:
+                        model.fc = nn.Sequential(
+                            nn.Dropout(0.3),
+                            nn.Linear(num_features, 256),
+                            nn.ReLU(),
+                            nn.Linear(256, num_classes)
+                        )
+                    else:
                         model.fc = nn.Linear(num_features, num_classes)
-                        if 'model_state_dict' in checkpoint:
-                            model.load_state_dict(checkpoint['model_state_dict'])
-                        else:
-                            model.load_state_dict(checkpoint)
-                    
+                        
+                    model.load_state_dict(state_dict)
                     model.to(self.device).eval()
                     self.models[key] = model
                     self.model_loaded = True
-                    print(f"✓ Loaded {key} model with {num_classes} classes")
+                    print(f"✓ Loaded {key} model with {num_classes} classes (Sequential: {is_sequential})")
                 except Exception as e:
                     print(f"Error loading {key} model: {e}")
                     # If it's a critical error, we might want to know why
@@ -121,6 +119,42 @@ class VisualDiagnosisModel:
 
     async def analyze(self, image: Image.Image, diagnosis_type: str) -> Dict:
         try:
+            # CROSS-CATEGORY VALIDATION: Check if this is a medicine box instead of a body part
+            # (Heuristic: Body parts usually don't have sharp OCR text)
+            is_likely_medicine = False
+            try:
+                # We reuse a simple OCR check if available
+                # (Assuming pytesseract is available as in medicine_scanner)
+                import pytesseract
+                # Set tesseract path if on Windows (common issue)
+                tess_cmd = os.getenv('TESSERACT_CMD', r'C:\Program Files\Tesseract-OCR\tesseract.exe')
+                if os.path.exists(tess_cmd):
+                    pytesseract.tesseract_cmd = tess_cmd
+                
+                text = pytesseract.image_to_string(image)
+                if len(text.strip()) > 15: # Medicine boxes usually have ingredients, brand, etc.
+                     # Check for medical keywords
+                     medicine_keywords = ['mg', 'tablet', 'capsule', 'ml', 'dosage', 'exp', 'mfg', 'composition']
+                     if any(kw in text.lower() for kw in medicine_keywords):
+                         is_likely_medicine = True
+            except:
+                pass # If OCR fails, we just continue
+
+            if is_likely_medicine:
+                return {
+                    "conditions": [{
+                        "name": "Incorrect Image Category",
+                        "severity": "none",
+                        "confidence": 0.95,
+                        "description": "Caution: You scanned a medicine package using the visual diagnosis tool. Please make sure to scan the correct images (Skin/Eye/Tongue/Nail) here. For medicines, use the Medicine Scanner.",
+                        "ayurvedic_view": "N/A",
+                        "possible_causes": ["Wrong tool usage"]
+                    }],
+                    "confidence": 0.95,
+                    "analysis_type": diagnosis_type,
+                    "method": "category_validation"
+                }
+
             processed_image = image.resize((224, 224), Image.Resampling.LANCZOS)
             
             if diagnosis_type in self.models:
@@ -157,19 +191,157 @@ class VisualDiagnosisModel:
                 confidence, predicted_idx = torch.max(probabilities, 0)
                 
                 label = self.label_mappings[category].get(str(predicted_idx.item()), "Unknown")
+                
+                # HEURISTIC OVERRIDE: If skin is very uniform but ML predicts a disease with < 80% confidence, 
+                # check if it's actually healthy based on visual metrics.
+                if category == "skin" and "healthy" not in label.lower() and confidence.item() < 0.8:
+                    img_np = np.array(image)
+                    color_std = np.std(img_np, axis=(0, 1)).mean()
+                    # Low variance in color usually means healthy/uniform skin
+                    if color_std < 25: 
+                         print(f"  → Heuristic Override: Highly uniform skin detected (std: {color_std:.1f}). Overriding to Healthy.")
+                         label = "Healthy"
+                         confidence = torch.tensor([0.90]) # Assign high confidence to the override
+
                 name = label.replace('_', ' ').title()
                 
                 print(f"  → Predicted: {name} (confidence: {confidence.item():.2%})")
                 
-                return [{
-                    "name": name,
-                    "severity": "moderate", # Default
-                    "confidence": float(confidence.item()),
-                    "description": f"Condition {name} detected via ML analysis."
-                }]
+                # Enhance condition data with Ayurvedic perspective and severity
+                enhanced_condition = self._enhance_condition_data(name, category)
+                enhanced_condition["confidence"] = float(confidence.item())
+                
+                return [enhanced_condition]
         except Exception as e:
             print(f"ML Predict error for {category}: {e}")
             return []
+
+    def _enhance_condition_data(self, name: str, category: str) -> Dict:
+        """Adds Ayurvedic insights and severity analysis to conditions"""
+        name_lower = name.lower()
+        
+        # Default values
+        data = {
+            "name": name,
+            "severity": "moderate",
+            "ayurvedic_view": "General imbalance of Doshas (Vata/Pitta/Kapha).",
+            "ayurvedic_goal": "Shamana (balancing) and Shodhana (detoxification) to restore harmony.",
+            "lifestyle_factors": ["Irregular sleep", "Incompatible food combinations", "Seasonal changes"],
+            "possible_causes": ["Environmental factors", "Dietary habits", "Stress"],
+            "description": f"Condition {name} detected via ML analysis."
+        }
+
+        # Skin Conditions
+        if category == "skin":
+            if "healthy" in name_lower or "normal" in name_lower:
+                data.update({
+                    "severity": "none",
+                    "ayurvedic_view": "Sama Dosha (Balanced Doshas). Skin 'Tejas' (radiance) is optimal.",
+                    "possible_causes": ["Balanced Pitta", "Good hydration", "Effective detoxification"],
+                    "description": "Congratulations! Your skin analysis shows no clinical conditions. Maintain this with natural rituals."
+                })
+            elif "acne" in name_lower:
+                data.update({
+                    "severity": "mild",
+                    "ayurvedic_view": "Aggravated Pitta and Kapha Doshas causing excessive sebum and inflammation.",
+                    "possible_causes": ["Hormonal changes", "Oily diet", "Accumulated toxins (Ama)"],
+                    "description": "Localized inflammation of the skin's oil glands."
+                })
+            elif "eczema" in name_lower:
+                data.update({
+                    "severity": "moderate",
+                    "ayurvedic_view": "Vitiated Vata and Pitta causing dryness and localized heat/itching.",
+                    "possible_causes": ["Genetic predisposition", "Allergen exposure", "Weakened immune barrier"],
+                    "description": "Chronic inflammatory skin condition causing itchy, dry patches."
+                })
+            elif "melanoma" in name_lower or "cancer" in name_lower:
+                data.update({
+                    "severity": "severe",
+                    "ayurvedic_view": "Deeply seated Dhatu (tissue) vitiation requiring urgent clinical intervention.",
+                    "possible_causes": ["UV radiation", "Genetic factors"],
+                    "description": "⚠️ Urgent clinical attention required for potential malignancy."
+                })
+        
+        # Eye Conditions
+        elif category == "eye":
+            if "conjunctiv" in name_lower:
+                data.update({
+                    "severity": "moderate",
+                    "ayurvedic_view": "Extreme Pitta aggravation in the 'Netra' (eyes).",
+                    "possible_causes": ["Bacterial/Viral infection", "Allergens"],
+                    "description": "Inflammation of the thin, clear tissue over the white part of the eye."
+                })
+            elif "healthy" in name_lower or "normal" in name_lower:
+                data.update({
+                    "severity": "none",
+                    "ayurvedic_view": "Balanced Doshas. Netra-Jyoti (eye health) is optimal.",
+                    "possible_causes": ["Good hydration", "Adequate sleep"],
+                    "description": "Eye health appears to be within normal parameters."
+                })
+            elif "jaundice" in name_lower or "icterus" in name_lower:
+                data.update({
+                    "severity": "severe",
+                    "ayurvedic_view": "Excessive Pitta (Ranjaka Pitta) accumulation in the blood and eyes.",
+                    "possible_causes": ["Liver dysfunction", "Excessive heat", "Toxin accumulation"],
+                    "description": "Yellowish discoloration of the sclera indicating systemic bile pigment issues."
+                })
+            elif "pterygium" in name_lower:
+                data.update({
+                    "severity": "moderate",
+                    "ayurvedic_view": "Vata-Kapha growth in the conjunctival area (Arma in Ayurveda).",
+                    "possible_causes": ["UV exposure", "Dust/Wind irritants"],
+                    "description": "A non-cancerous growth that starts in the clear, thin tissue of the eye."
+                })
+
+        # Tongue Conditions
+        elif category == "tongue":
+            if "ama" in name_lower or "white_coating" in name_lower or "coating" in name_lower:
+                data.update({
+                    "severity": "moderate",
+                    "ayurvedic_view": "Accumulation of Ama (metabolic toxins) due to Mandagni (low digestive fire).",
+                    "possible_causes": ["Poor digestion", "Constipation", "Incompatible diet"],
+                    "description": "Thick coating on the tongue indicating undigested food toxins."
+                })
+            elif "red" in name_lower or "pitta" in name_lower:
+                data.update({
+                    "severity": "mild",
+                    "ayurvedic_view": "Vitiated Pitta causing heat and inflammation in the oral mucosa.",
+                    "possible_causes": ["Spicy food", "Excessive acidity", "Vitamin B12 deficiency"],
+                    "description": "Abnormal redness suggesting internal heat or inflammatory states."
+                })
+            elif "candidiasis" in name_lower or "thrush" in name_lower:
+                data.update({
+                    "severity": "moderate",
+                    "ayurvedic_view": "Kapha-type fungal growth due to lowered Vyadhiksamatva (immunity).",
+                    "possible_causes": ["Antibiotic use", "Low immunity", "High sugar diet"],
+                    "description": "Fungal infection causing white patches on the tongue and mouth."
+                })
+
+        # Nail Conditions
+        elif category == "nail":
+            if "brittle" in name_lower:
+                data.update({
+                    "severity": "mild",
+                    "ayurvedic_view": "Vata imbalance affecting the 'Asthi Dhatu' (bone/nail tissue) nutrients.",
+                    "possible_causes": ["Malnutrition", "Aging", "Excessive dry foods"],
+                    "description": "Weak nails that split or break easily."
+                })
+            elif "fungal" in name_lower or "onycho" in name_lower:
+                data.update({
+                    "severity": "moderate",
+                    "ayurvedic_view": "Krimighna (microbial) invasion in the nail bed due to Kapha-Kleda accumulation.",
+                    "possible_causes": ["Moisture", "Contagion", "Poor hygiene"],
+                    "description": "Infection causing thickening and discoloration of the nails."
+                })
+            elif "anemia" in name_lower or "pale" in name_lower:
+                data.update({
+                    "severity": "moderate",
+                    "ayurvedic_view": "Pandu Roga (Anemia) causing lack of 'Rakta Dhatu' nourishment to extremities.",
+                    "possible_causes": ["Iron deficiency", "Poor absorption"],
+                    "description": "Paleness of the nail bed suggesting low hemoglobin levels."
+                })
+        
+        return data
 
     def _get_heuristic_analysis(self, image: Image.Image, category: str) -> List[Dict]:
         """Sophisticated heuristic analysis when ML is unavailable"""
@@ -292,7 +464,20 @@ class VisualDiagnosisModel:
                 "description": f"Rule-based visual analysis for {category} patterns was inconclusive, suggesting no acute visible markers."
             })
             
-        return conditions
+        # Final enhancement for all detected conditions
+        final_conditions = []
+        for c in conditions:
+            # We use the name to find detailed info
+            details = self._enhance_condition_data(c['name'], category)
+            # Override with heuristic specifics if they were detailed
+            details.update({
+                "confidence": c.get('confidence', 0.6),
+                "severity": c.get('severity', details['severity']),
+                "description": c.get('description', details['description'])
+            })
+            final_conditions.append(details)
+
+        return final_conditions
 
     def is_loaded(self) -> bool:
         return True # Always "loaded" because we have heuristics now

@@ -843,6 +843,50 @@ class AyurvedicRemedyService:
                     "benefits": "Antibacterial, soothing for throat",
                     "preparation": "Mix fresh ginger juice with raw honey"
                 }
+            ],
+            "digene": [
+                {
+                    "name": "Avipattikar Churna",
+                    "usage": "1/2 tsp with warm water before meals",
+                    "benefits": "Neutralizes stomach acid, improves digestion",
+                    "preparation": "Mix with lukewarm water",
+                    "expert_advice": "Classic pitta-balancing formula."
+                }
+            ],
+            "vicks": [
+                 {
+                    "name": "Karpooradi Thailam",
+                    "usage": "Apply on chest and throat",
+                    "benefits": "Natural camphor-based relief for congestion",
+                    "preparation": "Warm the oil slightly"
+                }
+            ],
+            "aspirin": [
+                {
+                    "name": "Arjuna Ksheerapaka",
+                    "usage": "Consume daily for long-term cardiac support",
+                    "benefits": "Strengthens heart muscles, natural cardiotonic",
+                    "preparation": "Boil 5g Arjuna bark powder in 100ml milk and 100ml water until only milk remains.",
+                    "expert_advice": "Consult physician before replacing blood thinners. Supports healthy circulation."
+                }
+            ],
+            "metformin": [
+                {
+                    "name": "Nishamalaki",
+                    "usage": "500mg - 1g daily on empty stomach",
+                    "benefits": "Specific combination of Turmeric and Amla for sugar management",
+                    "preparation": "Mix equal parts of Amla powder and Turmeric powder.",
+                    "expert_advice": "Rich in antioxidants, prevents long-term diabetic complications."
+                }
+            ],
+            "benadryl": [
+                {
+                    "name": "Kantakari Avaleha",
+                    "usage": "1 tsp twice daily with warm water",
+                    "benefits": "Natural bronchodilator and antihistamine substitute",
+                    "preparation": "Standard Ayurvedic herbal jam",
+                    "expert_advice": "Very effective for allergic dry cough without causing drowsiness."
+                }
             ]
         }
     
@@ -882,35 +926,64 @@ class AyurvedicRemedyService:
     def get_medicine_remedies(
         self,
         medicine_name: str,
-        category: str = "general"
+        category: str = "general",
+        extracted_dose: str = "Standard"
     ) -> List[Dict]:
-        """Get Ayurvedic alternatives for a medicine"""
+        """Get Ayurvedic alternatives for a medicine, considering dosage"""
         medicine_lower = medicine_name.lower()
+        remedies = []
         
-        # Try exact match
+        # Exact match in database
         if medicine_lower in self.medicine_remedies:
-            return self.medicine_remedies[medicine_lower]
+            remedies = self.medicine_remedies[medicine_lower]
+        else:
+            # Partial match
+            for med_key, meds in self.medicine_remedies.items():
+                if med_key in medicine_lower or medicine_lower in med_key:
+                    remedies = meds
+                    break
         
-        # Try partial match
-        for med_key, remedies in self.medicine_remedies.items():
-            if med_key in medicine_lower or medicine_lower in med_key:
-                return remedies
-        
-        # Return general immune boosters if no match
-        return [
-            {
-                "name": "Tulsi (Holy Basil)",
-                "usage": "Daily consumption for overall health",
-                "benefits": "Immune booster, adaptogen",
-                "preparation": "Tea or fresh leaves"
-            },
-            {
-                "name": "Ashwagandha",
-                "usage": "Take 500mg-1g powder with warm milk",
-                "benefits": "Stress relief, immune support",
-                "preparation": "500mg-1g powder in warm milk at night"
-            }
-        ]
+        if not remedies:
+            # Return general immune boosters if no match
+            return [
+                {
+                    "name": "Tulsi (Holy Basil)",
+                    "usage": "Daily consumption for overall health",
+                    "benefits": "Immune booster, adaptogen",
+                    "preparation": "Tea or fresh leaves"
+                },
+                {
+                    "name": "Ashwagandha",
+                    "usage": "Take 500mg-1g powder with warm milk",
+                    "benefits": "Stress relief, immune support",
+                    "preparation": "500mg-1g powder in warm milk at night"
+                }
+            ]
+
+        # Enhance with dosage-specific advice
+        enhanced_remedies = []
+        for r in remedies:
+            rem = r.copy()
+            # If we matched a specific dose, calculate Ayurvedic equivalent
+            if extracted_dose and extracted_dose != "Standard":
+                # Extract numeric part
+                import re
+                digit_match = re.search(r'\d+', extracted_dose)
+                if digit_match:
+                    dose_val = int(digit_match.group())
+                    # Logic: Higher English dose = slightly higher Ayurvedic frequency/dosage
+                    if dose_val >= 500:
+                        rem["dosage_equivalence"] = f"Equivalent to {extracted_dose} English medicine: Take twice daily (Morning/Evening) after meals."
+                    else:
+                        rem["dosage_equivalence"] = f"Equivalent to {extracted_dose} English medicine: Take once daily after meals."
+                else:
+                    rem["dosage_equivalence"] = "Standard Ayurvedic dosage: Consult Vaidya for specific requirements."
+            else:
+                rem["dosage_equivalence"] = "General recommended dosage: 1-2 times daily depending on body constitution."
+            
+            enhanced_remedies.append(rem)
+            
+        return enhanced_remedies
     
     def get_recommendations(
         self,

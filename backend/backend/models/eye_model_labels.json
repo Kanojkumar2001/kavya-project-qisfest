@@ -1,8 +1,6 @@
 {
-  "0": "Conjunctivies",
-  "1": "Conjunctivitis",
-  "2": "Healthy",
-  "3": "Jaundice",
-  "4": "Orbital_Cellulitis",
-  "5": "Pterygium"
+  "0": "Healthy",
+  "1": "High_risk",
+  "2": "Low_risk",
+  "3": "Normal"
 }
