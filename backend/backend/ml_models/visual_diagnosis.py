@@ -87,7 +87,7 @@ class VisualDiagnosisModel:
                     model.to(self.device).eval()
                     self.models[key] = model
                     self.model_loaded = True
-                    print(f"✓ Loaded {key} model with {num_classes} classes (Sequential: {is_sequential})")
+                    print(f"Loaded {key} model with {num_classes} classes (Sequential: {is_sequential})")
                 except Exception as e:
                     print(f"Error loading {key} model: {e}")
                     # If it's a critical error, we might want to know why
@@ -140,15 +140,35 @@ class VisualDiagnosisModel:
             except:
                 pass # If OCR fails, we just continue
 
+            # QUALITY CHECK: Check for very dark or blurry images
+            img_np = np.array(image)
+            avg_brightness = img_np.mean()
+            color_std = np.std(img_np, axis=(0, 1)).mean()
+            
+            if avg_brightness < 20 or color_std < 5:
+                return {
+                    "conditions": [{
+                        "name": "No Image Detected",
+                        "severity": "none",
+                        "confidence": 0.0,
+                        "description": "Could not detect a clear image. Please place your skin, eye, or tongue correctly in good lighting and avoid shadows.",
+                        "ayurvedic_view": "N/A",
+                        "possible_causes": ["Poor lighting", "Lens covered", "Too much shadow"]
+                    }],
+                    "confidence": 0.0,
+                    "analysis_type": diagnosis_type,
+                    "method": "image_quality_check"
+                }
+
             if is_likely_medicine:
                 return {
                     "conditions": [{
                         "name": "Incorrect Image Category",
                         "severity": "none",
                         "confidence": 0.95,
-                        "description": "Caution: You scanned a medicine package using the visual diagnosis tool. Please make sure to scan the correct images (Skin/Eye/Tongue/Nail) here. For medicines, use the Medicine Scanner.",
+                        "description": "Caution: You scanned a medicine package. Please scan the correct body part (Skin/Eye/Tongue/Nail) for visual diagnosis, or use the Medicine Scanner for medicines.",
                         "ayurvedic_view": "N/A",
-                        "possible_causes": ["Wrong tool usage"]
+                        "possible_causes": ["Scanning medicine instead of body part"]
                     }],
                     "confidence": 0.95,
                     "analysis_type": diagnosis_type,
@@ -192,16 +212,22 @@ class VisualDiagnosisModel:
                 
                 label = self.label_mappings[category].get(str(predicted_idx.item()), "Unknown")
                 
-                # HEURISTIC OVERRIDE: If skin is very uniform but ML predicts a disease with < 80% confidence, 
-                # check if it's actually healthy based on visual metrics.
-                if category == "skin" and "healthy" not in label.lower() and confidence.item() < 0.8:
+                # HEURISTIC OVERRIDE FOR HEALTHY SKIN: 
+                # If skin is very uniform (low variance) OR ML confidence in a disease is low,
+                # prioritize a "Healthy" prediction to avoid false positives.
+                if category == "skin" and "healthy" not in label.lower():
                     img_np = np.array(image)
                     color_std = np.std(img_np, axis=(0, 1)).mean()
-                    # Low variance in color usually means healthy/uniform skin
-                    if color_std < 25: 
-                         print(f"  → Heuristic Override: Highly uniform skin detected (std: {color_std:.1f}). Overriding to Healthy.")
+                    
+                    # Criteria for Healthy Skin Override:
+                    # 1. Extremely uniform (standard deviation < 20) -> Definitely Healthy
+                    # 2. Moderately uniform (< 35) AND ML confidence is weak (< 75%) -> Likely Healthy
+                    is_healthy_heuristic = color_std < 20 or (color_std < 35 and confidence.item() < 0.75)
+                    
+                    if is_healthy_heuristic:
+                         print(f"  → Healthy Skin Override: Skin detected as uniform (std: {color_std:.1f}). Overriding to Healthy.")
                          label = "Healthy"
-                         confidence = torch.tensor([0.90]) # Assign high confidence to the override
+                         confidence = torch.tensor([max(0.85, confidence.item())]) 
 
                 name = label.replace('_', ' ').title()
                 
@@ -351,27 +377,29 @@ class VisualDiagnosisModel:
         
         conditions = []
         if category == "skin":
-            # Check for high red-to-green ratio (Inflammation)
-            if avg_color[0] > avg_color[1] * 1.3 and avg_color[0] > 140:
+            # Check for high red-to-green ratio (Inflammation - Pitta)
+            # Threshold adjusted to be more conservative (avoid false positives for mild redness)
+            if avg_color[0] > avg_color[1] * 1.45 and avg_color[0] > 160:
                 conditions.append({
                     "name": "Dermatitis / Inflammation", 
                     "severity": "moderate", 
-                    "confidence": 0.72, 
-                    "description": "Noticeable elevated red tones detected. This often indicates localized inflammation or Pitta-related skin heat."
+                    "confidence": 0.70, 
+                    "description": "Elevated red tones detected, which may indicate Pitta-related inflammation or heat."
                 })
-            elif color_std.mean() > 50: # High variance suggests textured issues like acne or rash
+            # High standard deviation indicates texture (bumps, scaling, rashes)
+            elif color_std.mean() > 55: 
                 conditions.append({
                     "name": "Textural Irregularity", 
                     "severity": "mild", 
-                    "confidence": 0.65, 
-                    "description": "High visual variance detected, suggesting uneven skin texture like rashes or localized breakouts."
+                    "confidence": 0.60, 
+                    "description": "Uneven skin texture detected, suggesting mild rashes or localized breakouts."
                 })
             else:
                 conditions.append({
-                    "name": "Healthy Skin Observation", 
+                    "name": "Healthy Skin", 
                     "severity": "none", 
-                    "confidence": 0.55, 
-                    "description": "Skin appears relatively uniform with standard pigment distribution."
+                    "confidence": 0.88, 
+                    "description": "Your skin appears balanced, smooth, and healthy with no visible clinical conditions."
                 })
         
         elif category == "eye":

@@ -10,7 +10,7 @@ import uvicorn
 from typing import Optional
 import base64
 import io
-from PIL import Image
+from PIL import Image, ImageOps
 import numpy as np
 import os
 import json
@@ -161,6 +161,8 @@ async def scan_medicine(file: UploadFile = File(...)):
         
         try:
             image = Image.open(io.BytesIO(image_bytes))
+            # Handle EXIF orientation (Very important for phone uploads!)
+            image = ImageOps.exif_transpose(image)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid image format: {str(e)}")
         
@@ -256,6 +258,8 @@ async def analyze_visual_diagnosis(
         
         try:
             image = Image.open(io.BytesIO(image_bytes))
+            # Handle EXIF orientation (Very important for phone uploads!)
+            image = ImageOps.exif_transpose(image)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid image format: {str(e)}")
         

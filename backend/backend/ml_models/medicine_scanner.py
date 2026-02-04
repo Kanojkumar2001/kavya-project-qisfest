@@ -84,7 +84,7 @@ class MedicineScannerModel:
         print(f"DEBUG: Checking Tesseract at: {cmd}")
         if cmd and isinstance(cmd, str) and cmd.strip():
             if os.path.exists(cmd):
-                print(f"✓ Tesseract found at: {cmd}")
+                print(f"OK: Tesseract found at: {cmd}")
                 return True
             print(f"FAILED: TESSERACT_CMD is set but does not exist: {cmd}")
             # Try to search common paths if configured one fails
@@ -93,12 +93,12 @@ class MedicineScannerModel:
         for path in _common_windows_paths:
             if os.path.exists(path):
                 pytesseract.pytesseract.tesseract_cmd = path
-                print(f"✓ Tesseract found in common path: {path}")
+                print(f"OK: Tesseract found in common path: {path}")
                 return True
 
         # 3) Otherwise, require it on PATH
         if shutil.which("tesseract") is not None:
-            print("✓ Tesseract found on system PATH")
+            print("OK: Tesseract found on system PATH")
             return True
 
         print("CRITICAL: Tesseract NOT found. OCR features will be disabled.")
@@ -114,7 +114,7 @@ class MedicineScannerModel:
                 "name": "Paracetamol",
                 "category": "Pain & Fever",
                 "uses": "Fever, headache, body pain",
-                "common_names": ["paracetamol", "acetaminophen", "tylenol", "crocin", "dolo", "p-650", "calpol", "panadol", "fevadol"]
+                "common_names": ["paracetamol", "acetaminophen", "tylenol", "crocin", "dolo", "p-650", "calpol", "panadol", "fevadol", "metacin", "p-500", "p-650"]
             },
             "ibuprofen": {
                 "name": "Ibuprofen",
@@ -150,7 +150,7 @@ class MedicineScannerModel:
                 "name": "Digene",
                 "category": "Antacid & Gastric",
                 "uses": "Acidity, gas, indigestion, heart burn",
-                "common_names": ["digene", "gelusil", "eno", "pantopazole", "pan-d", "pantocid", "omiz", "nexium", "ganaton", "pantin", "pantop"]
+                "common_names": ["digene", "gelusil", "eno", "pink syrup", "antacid tablet"]
             },
             "vicks": {
                 "name": "Vicks Vaporub",
@@ -204,7 +204,7 @@ class MedicineScannerModel:
                 "name": "Megatin",
                 "category": "Multivitamin & Energy",
                 "uses": "Nutritional deficiencies, physical fatigue, stress",
-                "common_names": ["megatin", "megaton", "megatin softgel", "multivitamin capsule", "energy supplement"]
+                "common_names": ["megatin", "megaton", "megatin softgel", "megatin gold", "multivitamin capsule", "energy supplement", "mega", "megat"]
             },
             "pan-d": {
                 "name": "Pan-D",
@@ -325,6 +325,24 @@ class MedicineScannerModel:
                 "category": "Pain / inflammation",
                 "uses": "Severe pain, joint pain, swelling",
                 "common_names": ["voveran", "diclofenac", "dynapar"]
+            },
+            "levocetirizine": {
+                "name": "Levocetirizine",
+                "category": "Allergy Relief",
+                "uses": "Hay fever, allergic rhinitis, hives",
+                "common_names": ["levocet", "levocetirizine", "l-hist", "vozcet", "tecrizine"]
+            },
+            "montelukast": {
+                "name": "Montelukast",
+                "category": "Asthma / Allergy",
+                "uses": "Prevention of asthma, seasonal allergies",
+                "common_names": ["montair", "montek", "montina", "telekast", "singulair", "montemac"]
+            },
+            "azithral": {
+                "name": "Azithral",
+                "category": "Antibiotic",
+                "uses": "Severe bacterial infections",
+                "common_names": ["azithral", "azithromycin", "azee"]
             }
         }
     
@@ -332,7 +350,7 @@ class MedicineScannerModel:
         """Load trained medicine recognition model"""
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         model_path = os.path.join(base_dir, 'models', 'medicine_model_final.pth')
-        labels_path = os.path.join(base_dir, 'models', 'medicine_labels.json')
+        labels_path = os.path.join(base_dir, 'models', 'medicine_model_labels.json')
         
         print(f"DEBUG: Attempting to load medicine model from: {model_path}")
         
@@ -374,7 +392,7 @@ class MedicineScannerModel:
             self.model.to(self.device).eval()
             self.model_loaded = True
             
-            print(f"✓ Loaded medicine model with {num_classes} classes (Sequential: {is_sequential})")
+            print(f"Loaded medicine model with {num_classes} classes (Sequential: {is_sequential})")
         except Exception as e:
             print(f"Error loading model: {e}. Using OCR-only mode.")
             self.model_loaded = False
@@ -388,7 +406,7 @@ class MedicineScannerModel:
         Identify medicine from image using both ML and OCR, then arbitrate.
         """
         try:
-            medicine_name = "Unknown"
+            medicine_name = "Unidentified Medicine"
             confidence = 0.0
             method = "none"
             ocr_error = None
@@ -415,7 +433,7 @@ class MedicineScannerModel:
                          pass # We'll let the arbitration handle it
                     
                     # Try to extract dose (e.g., 500mg, 10mg, 650)
-                    dose_match = re.search(r'(\d+)\s*(mg|g|ml|mcg)', extracted_text, re.IGNORE_CASE)
+                    dose_match = re.search(r'(\d+)\s*(mg|g|ml|mcg)', extracted_text, re.IGNORECASE)
                     if dose_match:
                         extracted_dose = f"{dose_match.group(1)}{dose_match.group(2).lower()}"
                     else:
@@ -434,63 +452,84 @@ class MedicineScannerModel:
                 ml_result = await self._ml_predict(image)
             
             # Phase 3: Arbitration Logic
-            # Tier 1: OCR is the Gold Standard for medicine (High precision)
-            if ocr_match.get('confidence', 0) > 0.8:
+            # Tier 1: OCR is the Gold Standard (High precision)
+            if ocr_match.get('confidence', 0) > 0.70:
                 medicine_name = ocr_match['name']
                 confidence = ocr_match['confidence']
                 method = "ocr"
             # Tier 2: OCR and ML Agree (Extremely high confidence)
-            elif ml_result and ml_result['confidence'] > 0.4 and ocr_match['name'].lower() == ml_result['name'].lower():
+            elif ml_result and ml_result['confidence'] > 0.35 and ocr_match['name'].lower() == ml_result['name'].lower():
                 medicine_name = ml_result['name']
-                confidence = min(0.99, max(ml_result['confidence'], ocr_match.get('confidence', 0)) + 0.15)
+                confidence = min(0.99, max(ml_result['confidence'], ocr_match.get('confidence', 0)) + 0.20)
                 method = "ml+ocr_agreement"
-            # Tier 3: ML Prediction only (Be skeptical if OCR failed)
-            elif ml_result and ml_result['confidence'] > 0.65:
-                # If we have OCR text but it didn't match anything, ML is risky
-                if extracted_text and len(extracted_text) > 20:
-                    medicine_name = ml_result['name']
+            # Tier 3: ML Prediction only (Deep learning visual)
+            elif ml_result and ml_result['confidence'] > 0.55:
+                medicine_name = ml_result['name']
+                # Slightly penalize if NO text found at all
+                if not extracted_text:
+                    confidence = ml_result['confidence'] * 0.85
+                    method = "ml_visual_only"
+                else:
                     confidence = ml_result['confidence']
                     method = "ml_fallback"
-                else:
-                    # If we have NO text, ML must be very high confidence to be trusted as medicine
-                    medicine_name = ml_result['name']
-                    # Penalty for no text on a "medicine" package
-                    confidence = ml_result['confidence'] * (0.88 if not extracted_text else 0.95)
-                    method = "ml_visual_only"
-            # Tier 4: Weak OCR Match
-            elif ocr_match.get('confidence', 0) > 0.4:
+            # Tier 4: Mixed Confidence
+            elif ocr_match.get('confidence', 0) > 0.25:
                 medicine_name = ocr_match['name']
                 confidence = ocr_match['confidence']
                 method = "ocr_partial"
+            # Tier 5: Absolute Fallback (ML even if weak)
+            elif ml_result and ml_result['confidence'] > 0.40:
+                medicine_name = ml_result['name']
+                confidence = ml_result['confidence']
+                method = "ml_low_conf"
+            # Tier 6: Minimal Match Fallback
+            elif ocr_match.get('name') != 'Unknown Medicine' and ocr_match.get('confidence', 0) > 0.1:
+                medicine_name = ocr_match['name']
+                confidence = ocr_match['confidence']
+                method = "ocr_minimal"
+            # Tier 7: If we have ANY text but no match, keep it as Unidentified but with the text
+            elif extracted_text:
+                medicine_name = "Unidentified Medicine"
+                confidence = 0.1
+                method = "ocr_no_match"
             
+            # Final check - if we have a match in database via OCR but none of tiers hit
+            if medicine_name in ["Unidentified Medicine"] and ocr_match.get('name') != 'Unknown Medicine':
+                 medicine_name = ocr_match['name']
+                 confidence = ocr_match['confidence']
+                 method = "ocr_final_fallback"
+
             # Get medicine details from database
             medicine_details = self._get_medicine_details(medicine_name)
             
-            # If still unknown but we have text
-            if medicine_name == "Unknown Medicine" and not extracted_text:
-                 ocr_error = self.last_ocr_error or ocr_error or "Could not find specific medicine in database."
+            # If still unknown
+            if medicine_name in ["Unknown", "Unknown Medicine", "Unidentified Medicine"] and not extracted_text:
+                 ocr_error = self.last_ocr_error or ocr_error or "Could not find specific medicine in database. Ensure the label is clear."
+            elif medicine_name == "Unidentified Medicine" and extracted_text:
+                 ocr_error = "Medicine not recognized. The text was found but it doesn't match our current database."
 
             # CROSS-CATEGORY VALIDATION: Check if it's likely NOT a medicine
-            # Medicine packages ALWAYS have text. If OCR finds almost nothing, be extremely skeptical.
             text_len = len(extracted_text.strip())
-            has_med_keywords = any(kw in extracted_text.lower() for kw in ['mg', 'tab', 'cap', 'lozenge', 'dose', 'ml', 'tablet', 'use', 'keep'])
+            has_med_keywords = any(kw in extracted_text.lower() for kw in ['mg', 'tab', 'cap', 'lozenge', 'dose', 'ml', 'tablet', 'use', 'keep', 'manufacture', 'composition'])
             
             is_suspicious = False
-            # Case 1: Low confidence and no keywords
-            if confidence < 0.5 and not has_med_keywords:
+            # Check for "Nothing Detected" or "Empty Image"
+            if text_len == 0 and (not ml_result or ml_result['confidence'] < 0.3):
+                medicine_name = "No Image Detected"
+                ocr_error = "Could not detect any medicine or text. Please place the medicine box/strip correctly in the center and ensure good lighting."
+                method = "image_quality_check"
+                confidence = 0.0
+            # If we didn't find any match and text is very sparse, it's suspicious
+            elif medicine_name in ["Unknown", "Unknown Medicine", "Unidentified Medicine"] and text_len < 8:
                 is_suspicious = True
-            # Case 2: ML is "confident" but OCR found literally almost nothing (highly unlikely for a med box)
-            elif "ml" in method and text_len < 15 and confidence < 0.92:
-                is_suspicious = True
-            # Case 3: OCR found text but it's very short and irrelevant
-            elif text_len < 20 and not has_med_keywords and confidence < 0.8:
+            # If we found a match but text is extremely sparse and no keywords, be careful
+            elif confidence < 0.35 and not has_med_keywords and text_len < 5:
                 is_suspicious = True
 
-            if is_suspicious:
+            if is_suspicious and method not in ["ml_visual_only", "image_quality_check"]:
                 medicine_name = "Incorrect Image Category"
-                ocr_error = "Caution: This image does not appear to be a medicine package. It looks like a person, skin, or natural object. Please make sure to scan a medicine box, strip, or bottle label."
+                ocr_error = "Caution: This image does not appear to be a medicine package. Please scan a clear medicine label, box, or strip."
                 method = "category_validation"
-                # Reset confidence if we've flagged it
                 confidence = max(0.1, confidence * 0.5) 
 
             print(f"Final Selection: {medicine_name} ({method}) confidence: {confidence:.2f}, dose: {extracted_dose}")
@@ -651,20 +690,37 @@ class MedicineScannerModel:
         norm_text = normalize_brand(text_lower)
         print(f"DEBUG: Matching against normalize text: {norm_text[:100]}...")
 
-        # Tier 0: Primary ID / Name Match (Highest Priority)
+        # Tier 0: Primary ID / Name Match (Highest Priority - Exact Word Match)
         for medicine_id, medicine_data in self.medicine_database.items():
             primary_name = medicine_data['name'].lower()
-            if primary_name in norm_text and len(primary_name) > 3:
-                 conf = 0.95
+            # Check for exact word match in the text
+            if re.search(r'\b' + re.escape(primary_name) + r'\b', text_lower) and len(primary_name) > 3:
+                 conf = 0.98
                  if conf > best_confidence:
                     best_confidence = conf
                     best_match = {
                         'name': medicine_data['name'],
-                        'category': self.medicine_database.get(medicine_id, {}).get('category', 'Unknown'),
-                        'uses': self.medicine_database.get(medicine_id, {}).get('uses', 'Unknown'),
+                        'category': medicine_data.get('category', 'Unknown'),
+                        'uses': medicine_data.get('uses', 'Unknown'),
                         'confidence': conf
                     }
-                    print(f"DEBUG: Found Tier 0 match: {best_match['name']}")
+                    print(f"DEBUG: Found Tier 0 Exact Match: {best_match['name']}")
+
+        # Tier 0.5: Primary Substring Match (Strong)
+        if not best_match or best_confidence < 0.9:
+            for medicine_id, medicine_data in self.medicine_database.items():
+                primary_name = medicine_data['name'].lower()
+                if primary_name in norm_text and len(primary_name) > 3:
+                     conf = 0.95
+                     if conf > best_confidence:
+                        best_confidence = conf
+                        best_match = {
+                            'name': medicine_data['name'],
+                            'category': medicine_data.get('category', 'Unknown'),
+                            'uses': medicine_data.get('uses', 'Unknown'),
+                            'confidence': conf
+                        }
+                        print(f"DEBUG: Found Tier 0.5 Substring Match: {best_match['name']}")
 
         # Tier 1: Brand Substring Match (Very Strong)
         for medicine_id, medicine_data in self.medicine_database.items():
@@ -697,7 +753,7 @@ class MedicineScannerModel:
                     target = brand_name.lower()
                     
                     # Try difflib's close matches
-                    matches = difflib.get_close_matches(target, candidates, n=1, cutoff=0.7)
+                    matches = difflib.get_close_matches(target, candidates, n=1, cutoff=0.6)
                     if matches:
                         ratio = difflib.SequenceMatcher(None, target, matches[0]).ratio()
                         

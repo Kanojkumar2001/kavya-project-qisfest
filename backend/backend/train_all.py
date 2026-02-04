@@ -75,10 +75,22 @@ def train_category(category_name, data_dir, model_name):
     with open(f'models/{model_name}_labels.json', 'w') as f:
         json.dump(label_mapping, f, indent=2)
 
-    # For tiny datasets, we use all data for both train and val to ensure the model memorizes these few patterns
-    # In a real scenario you'd want a separate validation set, but with 5 images total, we just want it to "work" for the demo.
-    X_train, y_train = image_paths, encoded_labels
-    X_val, y_val = image_paths, encoded_labels
+    # Proper train/test split - with fallback for single-sample classes
+    if len(image_paths) > 20:
+        try:
+            X_train, X_val, y_train, y_val = train_test_split(
+                image_paths, encoded_labels, test_size=0.2, random_state=42, stratify=encoded_labels
+            )
+        except ValueError:
+            # Fallback if some classes have only 1 sample
+            print(f"  Warning: Stratified split failed for {category_name}, falling back to random split.")
+            X_train, X_val, y_train, y_val = train_test_split(
+                image_paths, encoded_labels, test_size=0.2, random_state=42
+            )
+    else:
+        # For tiny datasets, use all data for both to memorize
+        X_train, y_train = image_paths, encoded_labels
+        X_val, y_val = image_paths, encoded_labels
 
     # Aggressive augmentation to synthesize more "apparent" data from single images
     train_transform = transforms.Compose([
@@ -101,8 +113,13 @@ def train_category(category_name, data_dir, model_name):
     train_dataset = DiagnosisDataset(X_train, y_train, transform=train_transform)
     val_dataset = DiagnosisDataset(X_val, y_val, transform=val_transform)
     
-    # Batch size set to small to accommodate very small datasets
-    batch_size = min(len(X_train), 4)
+    # Optimized batch size based on dataset size
+    if len(X_train) > 100:
+        batch_size = 16
+    elif len(X_train) > 20:
+        batch_size = 8
+    else:
+        batch_size = min(len(X_train), 4)
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0)
 
     model = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1)
@@ -117,13 +134,24 @@ def train_category(category_name, data_dir, model_name):
     model = model.to(device)
 
     criterion = nn.CrossEntropyLoss()
-    # Using a slightly higher learning rate first, then decreasing
     optimizer = optim.Adam(model.parameters(), lr=0.0005)
     
-    num_epochs = 40  # More epochs for better fitting
+    # Dynamic epochs based on dataset size
+    if len(X_train) > 500:
+        num_epochs = 15
+    elif len(X_train) > 100:
+        num_epochs = 25
+    else:
+        num_epochs = 40
+        
+    print(f"Training {category_name} for {num_epochs} epochs...")
+    
     for epoch in range(num_epochs):
         model.train()
         running_loss = 0.0
+        train_correct = 0
+        train_total = 0
+        
         for images, labels in train_loader:
             images, labels = images.to(device), labels.to(device)
             optimizer.zero_grad()
@@ -132,16 +160,35 @@ def train_category(category_name, data_dir, model_name):
             loss.backward()
             optimizer.step()
             running_loss += loss.item()
+            
+            _, predicted = torch.max(outputs.data, 1)
+            train_total += labels.size(0)
+            train_correct += (predicted == labels).sum().item()
         
-        if (epoch + 1) % 10 == 0:
-            print(f"Epoch {epoch+1}/{num_epochs}, Loss: {running_loss/len(train_loader):.4f}")
+        # Simple progress report
+        if (epoch + 1) % 5 == 0 or epoch == 0:
+            # Validation check
+            model.eval()
+            val_correct = 0
+            val_total = 0
+            with torch.no_grad():
+                val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
+                for v_img, v_lbl in val_loader:
+                    v_img, v_lbl = v_img.to(device), v_lbl.to(device)
+                    v_out = model(v_img)
+                    _, v_pred = torch.max(v_out.data, 1)
+                    val_total += v_lbl.size(0)
+                    val_correct += (v_pred == v_lbl).sum().item()
+            
+            val_acc = val_correct / val_total if val_total > 0 else 0
+            print(f"Epoch {epoch+1}/{num_epochs}, Loss: {running_loss/len(train_loader):.4f}, Val Acc: {val_acc:.2%}")
 
     torch.save({
         'model_state_dict': model.state_dict(),
         'num_classes': num_classes,
         'label_mapping': label_mapping,
     }, f'models/{model_name}_final.pth')
-    print(f"✓ Saved {model_name}_final.pth")
+    print(f"Saved {model_name}_final.pth")
 
 if __name__ == '__main__':
     # Train all categories
@@ -170,15 +217,15 @@ if __name__ == '__main__':
             model_name = f"{cat_name.lower()}_model"
             categories.append((cat_name, found_dir, model_name))
         else:
-            print(f"⚠️ Warning: Data folder for {cat_name} not found (checked {folder_options})")
+            print(f"Warning: Data folder for {cat_name} not found (checked {folder_options})")
 
     if not categories:
-        print("❌ No data folders found! Run 'python manage_dataset.py' to create structure.")
+        print("Warning: No data folders found! Run 'python manage_dataset.py' to create structure.")
         
     for cat_name, data_dir, model_name in categories:
         try:
             train_category(cat_name, data_dir, model_name)
         except Exception as e:
-            print(f"❌ Failed to train {cat_name}: {e}")
+            print(f"Error: Failed to train {cat_name}: {e}")
             import traceback
             traceback.print_exc()
